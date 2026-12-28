@@ -362,6 +362,25 @@
     flex-direction:column;align-items:center;gap:7px;font-size:13px;color:#4A3428;font-weight:600
   }
   .call-item i{font-style:normal;font-size:22px}
+  /* 拼锅 */
+  .mix-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:4px}
+  .mix-item{
+    display:flex;align-items:center;gap:7px;padding:9px 10px;border:1px solid var(--line);border-radius:11px;
+    background:#fff;font-size:12.5px;color:var(--ink);cursor:pointer;text-align:left
+  }
+  .mix-item .mk{
+    width:16px;height:16px;border-radius:5px;border:1.5px solid #D8C7B7;flex:0 0 16px;
+    display:flex;align-items:center;justify-content:center;font-size:10px;color:#fff;line-height:1
+  }
+  .mix-item.on{border-color:var(--brand);background:#FFF3EE}
+  .mix-item.on .mk{background:var(--brand);border-color:var(--brand)}
+  .mix-item.lock{background:#FAF3EA;border-style:dashed;cursor:default}
+  .mix-item.lock .mk{background:#C49A6C;border-color:#C49A6C}
+  .mix-item .mn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mix-item .mp{color:var(--brand);font-weight:700;flex:0 0 auto}
+  .opt.dis{opacity:.38}
+  .mix-hint{font-size:11px;color:var(--ink-3);margin:6px 0 0;line-height:1.5}
+  .tag.mix-tag{background:#EEF6F1;color:#2E7D5B;border:1px solid #CFE6DA}
 </style>
 </head>
 <body>
@@ -560,6 +579,19 @@
       <p class="dish-desc" style="-webkit-line-clamp:3;font-size:12.5px;margin-bottom:6px" id="dishDesc"></p>
       <p class="field-label">份量</p>
       <div class="opt-row" id="dishSizes"></div>
+      <div id="dishMixWrap" style="display:none">
+        <p class="field-label">拼锅（只能拼名字带「干锅」的菜）</p>
+        <div class="opt-row" id="dishMixMode">
+          <button class="opt on" data-mix="0">单点</button>
+          <button class="opt" data-mix="2">双拼</button>
+          <button class="opt" id="mixBtn3" data-mix="3">三拼</button>
+        </div>
+        <div id="dishMixPick" style="display:none">
+          <p class="mix-hint" id="mixTip">本菜已算一道，再选 1 道</p>
+          <div class="mix-grid" id="mixGrid"></div>
+          <p class="mix-hint">按拼的菜里最贵的那道收费</p>
+        </div>
+      </div>
       <p class="field-label">数量</p>
       <div class="qty-row">
         <div class="big-stepper"><button data-act="dish-">−</button><span id="dishQty">1</span><button data-act="dish+">+</button></div>
@@ -868,7 +900,7 @@ function tableFromUrl(){
 const TABLE_COUNT = 20;              // 店里桌数，改这里即可（选桌页按这个数量铺格子）
 const state = {
   cat:0, table: tableFromUrl(), people:0, packing:false, cart:[], orders:[], openedAt: Date.now(),
-  pay:'wechat', payMode:'add', dish:null, dishSizeIdx:0, dishQty:1
+  pay:'wechat', payMode:'add', dish:null, dishSizeIdx:0, dishQty:1, mixMode:0, mixSel:[]
 };
 
 function saveSession(){
@@ -966,6 +998,7 @@ const cartTotals = () => ({ count: state.cart.reduce((s,l)=>s+l.qty,0), sum: sta
 
 /* ===== 打包费：干锅每份 2 元，其他菜每份 1 元，酒水不收 ===== */
 function catOfId(id){
+  if(id.indexOf('mix') === 0) return '干锅系列';        // 拼锅按干锅算（打包费 2 元/份）
   const g = MENU.find(gr=>gr.items.some(i=>i.id===id));
   return g ? g.cat : '';
 }
@@ -1012,7 +1045,7 @@ function dishCard(it){
   const ctrl = q>0
     ? `<div class="stepper" data-id="${it.id}"><button data-act="minus">−</button><span class="qty">${q}</span><button class="plus" data-act="plus">+</button></div>`
     : `<button class="add" data-act="add" data-id="${it.id}">+</button>`;
-  const meta = `<div class="dish-name">${it.name}${it.tag?`<span class="tag ${it.tag==='热卖'?'hot':''}">${it.tag}</span>`:''}</div>
+  const meta = `<div class="dish-name">${it.name}${it.tag?`<span class="tag ${it.tag==='热卖'?'hot':''}">${it.tag}</span>`:''}${isMixable(it.id)?'<span class="tag mix-tag">可拼锅</span>':''}</div>
       <div class="dish-desc">${it.desc||''}</div>`;
 
   const pic = picOf(it);
@@ -1434,6 +1467,38 @@ function go(page){
 function openSheet(id){ closeAll(); $('#mask').classList.add('show'); $(id).classList.add('show'); }
 function closeAll(){ $('#mask').classList.remove('show'); $$('.sheet').forEach(s=>s.classList.remove('show')); }
 
+/* ===== 拼锅：只能拼名字带「干锅」的菜；小/中锅可双拼、大锅可三拼；按拼的菜里最贵那道收费 ===== */
+const MIX_IDS = ['g08','g09','g10','g11','g12','g13','g14','g15'];
+const isMixable = id => MIX_IDS.indexOf(id) >= 0;
+const mixableItems = () => MIX_IDS.map(byId).filter(Boolean);
+const mixNeed = () => (state.mixMode === 3 ? 3 : 2);
+function dishPriceAt(it, sizeIdx){
+  const sizes = it.sizes || [{label:'标准',delta:0}];
+  const s = sizes[sizeIdx] || sizes[0];
+  return it.price + s.delta;
+}
+function mixPrice(){
+  const idx = state.dishSizeIdx;
+  const sel = state.mixSel.length ? state.mixSel : [state.dish.id];
+  return sel.reduce((m,id)=>{ const it = byId(id); return Math.max(m, it ? dishPriceAt(it, idx) : 0); }, 0);
+}
+function mixName(){
+  const names = state.mixSel.map(id=>{ const it = byId(id); return it ? it.name : ''; }).filter(Boolean);
+  return '干锅' + (state.mixSel.length === 3 ? '三拼' : '双拼') + '（' + names.join('＋') + '）';
+}
+function addMixLine(sizeIdx, qty){
+  const it = state.dish;
+  const sizes = it.sizes || [{label:'标准',delta:0}];
+  const s = sizes[sizeIdx] || sizes[0];
+  const ids = state.mixSel.slice().sort();
+  const key = 'mix' + ids.join('-') + '#' + s.label;
+  const price = mixPrice();
+  const line = state.cart.find(l=>l.key===key);
+  if(line) line.qty += qty;
+  else state.cart.push({ key, id:'mix' + ids.join('-'), name: mixName(), size: s.label, price, qty, img: picOf(it) });
+  saveSession(); syncAll(); bump(it.id);
+}
+
 function openDish(id){
   const it = byId(id);
   state.dish = it;
@@ -1449,15 +1514,51 @@ function openDish(id){
   $('#dishSizes').innerHTML = sizes.map((s,i)=>
     `<button class="opt ${i===0?'on':''}" data-size="${i}">${s.label} ${yuan(it.price+s.delta)}</button>`
   ).join('');
+  /* 拼锅开关：只有名字带「干锅」的 8 道、且是三档锅的菜才显示 */
+  const canMix = isMixable(it.id) && !!it.sizes;
+  state.mixMode = 0;
+  state.mixSel = canMix ? [it.id] : [];
+  const wrap = $('#dishMixWrap');
+  if(wrap){
+    wrap.style.display = canMix ? 'block' : 'none';
+    if(canMix){
+      $$('#dishMixMode .opt').forEach(b=>b.classList.toggle('on', b.dataset.mix === '0'));
+      $('#dishMixPick').style.display = 'none';
+    }
+  }
   paintDish(); openSheet('#sheet-dish');
 }
 function paintDish(){
   const it = state.dish; if(!it) return;
   const sizes = it.sizes || [{label:'标准',delta:0}];
-  const s = sizes[state.dishSizeIdx] || sizes[0];
   $('#dishQty').textContent = state.dishQty;
-  $('#dishPrice').textContent = yuan((it.price+s.delta)*state.dishQty);
+  const canMix = isMixable(it.id) && !!it.sizes;
+  let unit = dishPriceAt(it, state.dishSizeIdx);
+  if(canMix && state.mixMode > 0) unit = mixPrice();
+  $('#dishPrice').textContent = yuan(unit * state.dishQty);
   $$('#dishSizes .opt').forEach((b,i)=>b.classList.toggle('on', i===state.dishSizeIdx));
+  if(!canMix) return;
+  const big3 = state.dishSizeIdx === 2;                 // 三拼只有大锅能做
+  if(!big3 && state.mixMode === 3) state.mixMode = 2;
+  $$('#dishMixMode .opt').forEach(b=>{
+    const m = +b.dataset.mix;
+    b.classList.toggle('on', m === state.mixMode);
+    if(m === 3) b.classList.toggle('dis', !big3);
+  });
+  const pickOn = state.mixMode > 0;
+  $('#dishMixPick').style.display = pickOn ? 'block' : 'none';
+  if(!pickOn) return;
+  const need = mixNeed();
+  $('#mixTip').textContent = '本菜已算一道，再选 ' + (need - 1) + ' 道（共 ' + need + ' 道）';
+  $('#mixGrid').innerHTML = mixableItems().map(x=>{
+    const on = state.mixSel.indexOf(x.id) >= 0;
+    const lock = x.id === it.id;
+    return `<div class="mix-item ${on?'on':''} ${lock?'lock':''}" ${lock?'':'data-mixpick="'+x.id+'"'}>
+      <span class="mk">${on?'✓':''}</span>
+      <span class="mn">${x.name}${lock?'（本菜）':''}</span>
+      <span class="mp">${yuan(dishPriceAt(x, state.dishSizeIdx))}</span>
+    </div>`;
+  }).join('');
 }
 
 let toastTimer;
@@ -1496,6 +1597,25 @@ document.addEventListener('click', e=>{
   }
   const sizeBtn = e.target.closest('[data-size]');
   if(sizeBtn){ state.dishSizeIdx = +sizeBtn.dataset.size; paintDish(); return; }
+
+  const mixPickEl = e.target.closest('[data-mixpick]');
+  if(mixPickEl){
+    const mid = mixPickEl.dataset.mixpick;
+    const need = mixNeed();
+    if(state.mixSel.indexOf(mid) >= 0) state.mixSel = state.mixSel.filter(x=>x !== mid);
+    else if(state.mixSel.length >= need){ toast('最多只能拼 ' + need + ' 道，先取消一道'); return; }
+    else state.mixSel.push(mid);
+    paintDish(); return;
+  }
+  const mixModeEl = e.target.closest('[data-mix]');
+  if(mixModeEl){
+    const m = +mixModeEl.dataset.mix;
+    if(m === 3 && state.dishSizeIdx !== 2){ toast('三拼只有大锅能做，先选大锅'); return; }
+    state.mixMode = m;
+    if(m === 0) state.mixSel = state.dish ? [state.dish.id] : [];
+    if(m === 2) state.mixSel = state.mixSel.slice(0, 2);
+    paintDish(); return;
+  }
 
   const callBtn = e.target.closest('[data-call]');
   if(callBtn){ pushCall(callBtn.dataset.call); closeAll(); toast('已呼叫：' + callBtn.dataset.call + '，请稍等'); return; }
@@ -1553,6 +1673,13 @@ document.addEventListener('click', e=>{
     case 'dish-add': {
       const it = state.dish; if(!it) break;
       const sizes = it.sizes || [{label:'标准',delta:0}];
+      if(isMixable(it.id) && it.sizes && state.mixMode > 0){
+        const need = mixNeed();
+        if(state.mixSel.length !== need){ toast('还差 ' + (need - state.mixSel.length) + ' 道，再选一下一起拼'); break; }
+        const nm = mixName();
+        addMixLine(state.dishSizeIdx, state.dishQty);
+        closeAll(); toast('已加入 · ' + nm); break;
+      }
       addLine(it.id, sizes[state.dishSizeIdx].label, state.dishQty);
       closeAll(); toast('已加入 · ' + it.name); break;
     }
